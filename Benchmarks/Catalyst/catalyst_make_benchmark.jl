@@ -64,8 +64,8 @@ function solve_benchmark_ode(prob, solver; kwargs...)
     )
 end
 
-function solve_benchmark_ssa(prob)
-    return solve(prob, SSAStepper(); save_start = true, save_end = true)
+function solve_benchmark_ssa(prob; seed = nothing)
+    return solve(prob, SSAStepper(); save_start = true, save_end = true, seed = seed)
 end
 
 # Benchmark model.
@@ -117,13 +117,18 @@ if methodType == :ODE
             end
         end
     end
+    ode_options = methodName in ("lsoda", "CVODE_BDF") ? (;) : (maxiters = 1.0e12, dtmin = 1.0e-18)
     benchmarks = map(lengs) do leng
         prob = remake(oprob; tspan = (0.0, leng))
-        if methodName in ("lsoda", "CVODE_BDF")
-            @benchmark solve_benchmark_ode($prob, $solver)
-        else
-            @benchmark solve_benchmark_ode($prob, $solver; maxiters = 1.0e12, dtmin = 1.0e-18)
+        simulate = let alg = solver, options = ode_options
+            () -> solve_benchmark_ode(prob, alg; options...)
         end
+        solution = simulate()
+        DiffEqBase.SciMLBase.successful_retcode(solution) ||
+            error("$methodName failed for $modelName at horizon $leng with retcode $(solution.retcode)")
+        solution.t == collect(prob.tspan) ||
+            error("$methodName saved times $(solution.t) for $modelName, expected $(prob.tspan)")
+        @benchmark $simulate()
     end
     jac && (methodName *= "_jac")
     sparse && (methodName *= "_sparse")

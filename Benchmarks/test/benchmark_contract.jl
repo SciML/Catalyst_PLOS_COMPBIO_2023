@@ -96,6 +96,8 @@ cd(() -> include(driver), runner_dir)
             @show effective_abstol effective_reltol
             @test effective_abstol == 1.0e-9
             @test effective_reltol == 1.0e-6
+        else
+            RoadRunner.setSeed(model, 2026)
         end
         output = is_ode ? ode_simulate_model(model, 1.0) : ssa_simulate_model(model, 1.0)
         @show size(output)
@@ -107,10 +109,11 @@ cd(() -> include(driver), runner_dir)
     else
         if is_ode
             problem = remake(oprob; tspan = (0.0, 1.0))
-            solution = solve_benchmark_ode(problem, solver)
+            solution = solve_benchmark_ode(problem, solver; ode_options...)
+            @test DiffEqBase.SciMLBase.successful_retcode(solution)
         else
             problem = remake(jprob; tspan = (0.0, 1.0))
-            solution = solve_benchmark_ssa(problem)
+            solution = solve_benchmark_ssa(problem; seed = 2026)
         end
         times, saved_states = solution.t, solution.u
     end
@@ -129,5 +132,6 @@ cd(() -> include(driver), runner_dir)
         @test all(isinteger, saved_states[end])
         @test sum(saved_states[end]) == 24
         @test !isempty(saved_states[end]) && 0 <= first(saved_states[end]) <= 16
+        @test saved_states[end] != saved_states[1]
     end
 end

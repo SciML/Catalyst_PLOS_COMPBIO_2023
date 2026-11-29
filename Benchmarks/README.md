@@ -59,3 +59,8 @@ along with the tolerances for ODE runs. RoadRunner records its selected columns
 and integrator, and reads the tolerances back from CVODE before timing.
 The smoke test checks each ODE endpoint species against a closed-form solution
 with `rtol=1e-5` and `atol=1e-9` for both drivers.
+
+Regenerate both timing sets on the same machine under this contract before
+running `Plots/roadrunner_comparison.jl`. The comparison requires compatible
+`configuration` metadata in every plotted input and matching ODE horizons
+in `lengs`.
