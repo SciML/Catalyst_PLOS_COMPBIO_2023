@@ -13,25 +13,25 @@ using Plots
 using TimerOutputs
 
 # Declares a serilization function.
-function serialize_benchmarks(benchmarks,lengs,methodName)
-    ss_sim && (methodName = "ss_sim_"*methodName)
-    medians = map(bm -> median(bm.times)/1000000, benchmarks)
-    open("../Benchmarking_results/Threads_$(Threads.nthreads())/roadrunner_$(methodName)_$(modelName).json","w") do f
-        JSON.print(f, Dict("benchmarks"=>benchmarks, "medians"=>medians, "lengs"=>lengs))
+function serialize_benchmarks(benchmarks, lengs, methodName, configuration)
+    ss_sim && (methodName = "ss_sim_" * methodName)
+    medians = map(bm -> median(bm.times) / 1000000, benchmarks)
+    return open("../Benchmarking_results/Threads_$(Threads.nthreads())/roadrunner_$(methodName)_$(modelName).json", "w") do f
+        JSON.print(f, Dict("benchmarks" => benchmarks, "medians" => medians, "lengs" => lengs, "configuration" => configuration))
     end
 end
 
 # Reads input selection.
 if isempty(ARGS) # For running in VSCode
-    modelName,methodName,minT,maxT,nT = ["multistate", "ODE", "1.301", "1.301", "1"]
+    modelName, methodName, minT, maxT, nT = ["multistate", "ODE", "1.301", "1.301", "1"]
     ss_sim = true
 else
-    modelName,methodName,minT,maxT,nT = ARGS[1:5]
+    modelName, methodName, minT, maxT, nT = ARGS[1:5]
     ss_sim = in("ss_sim", ARGS)
 end
 
 # Sets benchmarking lengths
-lengs = 10 .^(range(parse(Float64,minT),stop=parse(Float64,maxT),length=parse(Int64,nT))); 
+lengs = 10 .^ (range(parse(Float64, minT), stop = parse(Float64, maxT), length = parse(Int64, nT)));
 
 # Helper functions
 
@@ -39,31 +39,54 @@ lengs = 10 .^(range(parse(Float64,minT),stop=parse(Float64,maxT),length=parse(In
 begin
     filename = "../Data/$(modelName)_no_obs.xml"
     opened_file = open(filename)
-    sbml_str = read(filename,String)
+    sbml_str = read(filename, String)
     close(opened_file)
     model = RoadRunner.createRRInstance()
     RoadRunner.loadSBML(model, sbml_str)
 end
 
-# Benchmark_models model
-function benchmark_model(model, l, methodName)
-    RoadRunner.setTimeCourseSelectionList(model, "")
+const BENCHMARK_TIME_POINTS = 2
 
-    if methodName == "ODE"
-        return @benchmark ode_simulate_model($model, $l)
-    elseif methodName == "SSA"
-        return @benchmark ssa_simulate_model($model, $l)
-    else
-        error("Invalid method name given: $(methodName)")
+function benchmark_model(model, lengs, methodName)
+    methodName in ("ODE", "SSA") || error("Invalid method name given: $methodName")
+    is_ode = methodName == "ODE"
+    integrator = is_ode ? "cvode" : "gillespie"
+    RoadRunner.setCurrentIntegrator(model, integrator)
+    RoadRunner.setCurrentIntegratorParameterBoolean(model, "variable_step_size", 0)
+    RoadRunner.setNumPoints(model, BENCHMARK_TIME_POINTS)
+    RoadRunner.setTimeCourseSelectionList(model, join(["time"; RoadRunner.getFloatingSpeciesIds(model)], ","))
+    selections = RoadRunner.getTimeCourseSelectionList(model)
+    configuration = (
+        integrator = RoadRunner.getCurrentIntegratorName(model),
+        time_points = BENCHMARK_TIME_POINTS,
+        state_count = length(selections) - 1,
+        selections = selections,
+    )
+
+    if is_ode
+        RoadRunner.setCurrentIntegratorParameterDouble(model, "absolute_tolerance", 1.0e-9)
+        RoadRunner.setCurrentIntegratorParameterDouble(model, "relative_tolerance", 1.0e-6)
+        abstol = RoadRunner.getCurrentIntegratorParameterDouble(model, "absolute_tolerance")
+        reltol = RoadRunner.getCurrentIntegratorParameterDouble(model, "relative_tolerance")
+        (abstol, reltol) == (1.0e-9, 1.0e-6) || error("Unexpected CVODE tolerances: abstol=$abstol, reltol=$reltol")
+        configuration = (; configuration..., abstol, reltol)
     end
+
+    simulate = is_ode ? ode_simulate_model : ssa_simulate_model
+    benchmarks = map(lengs) do l
+        @benchmark $simulate($model, $l)
+    end
+    return benchmarks, configuration
 end
+
 function ode_simulate_model(model, l)
     RoadRunner.resetRR(model)
-    RoadRunner.simulateEx(model, 0., l, 2)
+    return RoadRunner.simulateEx(model, 0.0, l, BENCHMARK_TIME_POINTS)
 end
+
 function ssa_simulate_model(model, l)
     RoadRunner.resetRR(model)
-    RoadRunner.gillespieEx(model, 0., l)
+    return RoadRunner.gillespieEx(model, 0.0, l)
 end
 
 ### Benchmarking ###
@@ -72,8 +95,8 @@ end
 println("\n-----     Beginning benchmarks for $(modelName) using $(methodName).     -----")
 
 # Make benchmarks.
-benchmarks = map(leng -> benchmark_model(model, leng, methodName), lengs)
-serialize_benchmarks(benchmarks,lengs,methodName)
+benchmarks, configuration = benchmark_model(model, lengs, methodName)
+serialize_benchmarks(benchmarks, lengs, methodName, configuration)
 
 # Proclaims benchmark over.
 println("-----     Benchmark finished.     -----")

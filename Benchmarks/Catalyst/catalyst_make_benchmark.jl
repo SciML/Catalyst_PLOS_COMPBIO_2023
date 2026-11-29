@@ -25,11 +25,11 @@ using TimerOutputs
 
 
 # Declares a serilization function.
-function serialize_benchmarks(benchmarks,lengs,methodName)
-    ss_sim && (methodName = "ss_sim_"*methodName)
-    medians = map(bm -> median(bm.times)/1000000, benchmarks)
-    open("../Benchmarking_results/Threads_$(Threads.nthreads())/catalyst_$(methodName)_$(modelName).json","w") do f
-        JSON.print(f, Dict("benchmarks"=>benchmarks, "medians"=>medians, "lengs"=>lengs))
+function serialize_benchmarks(benchmarks, lengs, methodName, configuration)
+    ss_sim && (methodName = "ss_sim_" * methodName)
+    medians = map(bm -> median(bm.times) / 1000000, benchmarks)
+    return open("../Benchmarking_results/Threads_$(Threads.nthreads())/catalyst_$(methodName)_$(modelName).json", "w") do f
+        JSON.print(f, Dict("benchmarks" => benchmarks, "medians" => medians, "lengs" => lengs, "configuration" => configuration))
     end
 end
 
@@ -54,6 +54,19 @@ in(methodName,["Direct", "SortingDirect", "RSSA", "RSSACR"]) && (methodType = :J
 model = loadrxnetwork(BNGNetwork(), "../Data/$(modelName)_no_obs.net");
 
 ### Benchmarking ###
+
+const BENCHMARK_ODE_TOLERANCES = (abstol = 1.0e-9, reltol = 1.0e-6)
+
+function solve_benchmark_ode(prob, solver; kwargs...)
+    return solve(
+        prob, solver; BENCHMARK_ODE_TOLERANCES..., saveat = collect(prob.tspan),
+        save_start = true, save_everystep = false, kwargs...
+    )
+end
+
+function solve_benchmark_ssa(prob)
+    return solve(prob, SSAStepper(); save_start = true, save_end = true)
+end
 
 # Benchmark model.
 if methodType == :ODE
@@ -104,15 +117,19 @@ if methodType == :ODE
             end
         end
     end
-    if in(methodName,["lsoda", "CVODE_BDF"])
-        benchmarks = map(leng -> (op_interal = remake(oprob,tspan=(0.0,leng)); (@benchmark solve($op_interal,$solver,abstol=1e-9,reltol=1e-6,saveat=$leng));), lengs);
-    else
-        benchmarks = map(leng -> (op_interal = remake(oprob,tspan=(0.0,leng)); (@benchmark solve($op_interal,$solver,abstol=1e-9,reltol=1e-6,saveat=$leng,maxiters=1e12,dtmin=1e-18));), lengs);
+    benchmarks = map(lengs) do leng
+        prob = remake(oprob; tspan = (0.0, leng))
+        if methodName in ("lsoda", "CVODE_BDF")
+            @benchmark solve_benchmark_ode($prob, $solver)
+        else
+            @benchmark solve_benchmark_ode($prob, $solver; maxiters = 1.0e12, dtmin = 1.0e-18)
+        end
     end
-    jac && (methodName=methodName*"_jac"); 
-    sparse && (methodName=methodName*"_sparse");
-    preconditioner && (methodName=methodName*"_pc");  
-    serialize_benchmarks(benchmarks,lengs,"$(methodName)_$(linsolName)")
+    jac && (methodName *= "_jac")
+    sparse && (methodName *= "_sparse")
+    preconditioner && (methodName *= "_pc")
+    configuration = (; BENCHMARK_ODE_TOLERANCES..., time_points = 2, state_count = length(oprob.u0))
+    serialize_benchmarks(benchmarks, lengs, "$(methodName)_$(linsolName)", configuration)
 elseif methodType == :Jump
     # Declares beginning of benchmark.
     println("\n-----     Beginning benchmarks for $(modelName) using $(methodName)     -----")
@@ -125,9 +142,13 @@ elseif methodType == :Jump
     #end
     dprob = DiscreteProblem(model.rn,model.u₀,(0.0,0.0),model.p); 
     dprob = remake(dprob,u0=Int64.(dprob.u0));
-    jprob = JumpProblem(model.rn,dprob,solver(),save_positions=(false,false))
-    benchmarks = map(leng -> (jp_internal = remake(jprob,tspan=(0.0,leng)); (@benchmark solve($jp_internal,$(SSAStepper())));), lengs);
-    serialize_benchmarks(benchmarks,lengs,methodName)
+    jprob = JumpProblem(model.rn, dprob, solver(), save_positions = (false, false))
+    benchmarks = map(lengs) do leng
+        prob = remake(jprob; tspan = (0.0, leng))
+        @benchmark solve_benchmark_ssa($prob)
+    end
+    configuration = (time_points = 2, state_count = length(dprob.u0))
+    serialize_benchmarks(benchmarks, lengs, methodName, configuration)
 end
 
 # Proclaims benchmark over.

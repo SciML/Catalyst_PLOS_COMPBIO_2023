@@ -46,3 +46,16 @@ BCR
 fceri_gamma2
 - 3744 Species
 - 58276 Reactions
+
+### RoadRunner and Catalyst timing contract
+
+For each horizon `T` in `lengs`, both drivers save time and every dynamic species
+at `0` and `T`. They omit intermediate ODE steps and SSA jump positions. ODE runs
+use relative tolerance `1e-6` and absolute tolerance `1e-9`. SSA runs use the same
+output grid. Compare timings at matching horizons.
+
+The timing JSON records the output point and state counts in `configuration`,
+along with the tolerances for ODE runs. RoadRunner records its selected columns
+and integrator, and reads the tolerances back from CVODE before timing.
+The smoke test checks each ODE endpoint species against a closed-form solution
+with `rtol=1e-5` and `atol=1e-9` for both drivers.
